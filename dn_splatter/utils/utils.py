@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 import open3d as o3d
 import torch
+from dn_splatter.scripts.metric3d_normal import Metric3DV2Normal
 from dn_splatter.utils.camera_utils import OPENGL_TO_OPENCV, get_means3d_backproj
 from natsort import natsorted
 from PIL import Image

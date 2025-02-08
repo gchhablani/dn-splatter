@@ -167,12 +167,17 @@ class LogL1(nn.Module):
         super().__init__()
         self.implementation = implementation
 
-    def forward(self, pred, gt):
+    def forward(self, pred, gt, confidence: Optional[Tensor]=None):
         if self.implementation == "scalar":
-            return torch.log(1 + torch.abs(pred - gt)).mean()
+            if confidence is not None:
+                return (torch.log(1 + torch.abs(pred - gt)) * confidence).mean()
+            else:
+                return torch.log(1 + torch.abs(pred - gt)).mean()
         else:
-            return torch.log(1 + torch.abs(pred - gt))
-
+            if confidence is not None:
+                return torch.log(1 + torch.abs(pred - gt)) * confidence
+            else:
+                return torch.log(1 + torch.abs(pred - gt))
 
 class EdgeAwareLogL1(nn.Module):
     """Gradient aware Log-L1 loss"""

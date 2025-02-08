@@ -65,6 +65,8 @@ class DNSplatterModelConfig(SplatfactoModelConfig):
     """Whether to enable depth smooth loss or not"""
     smooth_loss_lambda: float = 0.1
     """Regularizer for smooth loss"""
+    use_depth_confidence: bool = False
+    """Whether to use depth confidence or not during depth loss computation"""
     predict_normals: bool = True
     """Whether to extract and render normals or skip this"""
     use_normal_loss: bool = False
@@ -669,6 +671,8 @@ class DNSplatterModel(SplatfactoModel):
             sensor_depth_gt = self.get_gt_img(batch["sensor_depth"])
         if "mono_depth" in batch:
             mono_depth_gt = self.get_gt_img(batch["mono_depth"])
+        if "confidence" in batch:
+            confidence_gt = self.get_gt_img(batch["confidence"])
         if "normal" in batch:
             batch["normal"] = self.get_gt_img(batch["normal"])
 
@@ -681,6 +685,8 @@ class DNSplatterModel(SplatfactoModel):
                 sensor_depth_gt = sensor_depth_gt * mask
             if "mono_depth" in batch:
                 mono_depth_gt = mono_depth_gt * mask
+            if "confidence" in batch:
+                confidence_gt = confidence_gt * mask
             if "normal" in batch:
                 batch["normal"] = batch["normal"] * mask
             if "normal" in outputs:
@@ -698,13 +704,19 @@ class DNSplatterModel(SplatfactoModel):
                     sensor_depth_loss = self.depth_loss(
                         depth_out, sensor_depth_gt.float(), gt_img, valid_gt_mask
                     )
+                    if self.config.use_depth_confidence:
+                        raise NotImplementedError("Not Implemented Confidence Weighting for EdgeAwareLogL1")
                     depth_loss += self.config.sensor_depth_lambda * sensor_depth_loss
 
                 else:
-                    sensor_depth_loss = self.depth_loss(
-                        depth_out[valid_gt_mask], sensor_depth_gt[valid_gt_mask].float()
-                    )
-
+                    if self.config.use_depth_confidence:
+                        sensor_depth_loss = self.depth_loss(
+                            depth_out[valid_gt_mask], sensor_depth_gt[valid_gt_mask].float(), confidence_gt[valid_gt_mask].float()
+                        )
+                    else:
+                        sensor_depth_loss = self.depth_loss(
+                            depth_out[valid_gt_mask], sensor_depth_gt[valid_gt_mask].float()
+                        )
                     depth_loss += self.config.sensor_depth_lambda * sensor_depth_loss
 
             if "mono_depth" in batch and self.config.mono_depth_lambda > 0.0:

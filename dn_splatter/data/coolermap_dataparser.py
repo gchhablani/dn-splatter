@@ -95,6 +95,13 @@ class CoolerMapDataParser(ColmapDataParser):
         )
         return depth_paths
 
+    def get_sensor_depth_filepaths(self):
+        # TODO this only returns aligned monodepths right now
+        depth_paths = natsorted(
+            glob.glob(f"{self.config.data}/images/depth_*.png")
+        )
+        return depth_paths
+
     def get_normal_filepaths(self):
         return natsorted(glob.glob(f"{self.normal_save_dir}/*.png"))
 
@@ -120,6 +127,7 @@ class CoolerMapDataParser(ColmapDataParser):
         width = []
         distort = []
 
+        # sensor_depth_filenames = []
         for frame in meta["frames"]:
             fx.append(float(frame["fl_x"]))
             fy.append(float(frame["fl_y"]))
@@ -141,6 +149,8 @@ class CoolerMapDataParser(ColmapDataParser):
             poses.append(frame["transform_matrix"])
             if "mask_path" in frame:
                 mask_filenames.append(Path(frame["mask_path"]))
+            # if "depth_file_name" in frame:
+            #     sensor_depth_filenames.append(Path(frame["depth_file_name"]))
 
         assert len(mask_filenames) == 0 or (
             len(mask_filenames) == len(image_filenames)
@@ -176,16 +186,23 @@ class CoolerMapDataParser(ColmapDataParser):
 
         metadata = {}
         # load depths
-        if self.config.depth_mode != "none" and self.config.load_depths:
-            if not (self.config.data / "mono_depth").exists():
-                CONSOLE.print("Load depth has been set to true, but could not find mono_depth path. Trying to generate aligned mono depth frames.")
-                ColmapToAlignedMonoDepths(
-                    data=self.config.data, mono_depth_network=self.config.mono_pretrain
-                ).main()
-            depth_filenames = self.get_depth_filepaths()
-            metadata["mono_depth_filenames"] = [
-                Path(depth_filenames[i]) for i in indices
-            ]
+        if self.config.load_depths:
+            if self.config.depth_mode != "none":
+                if not (self.config.data / "mono_depth").exists():
+                    CONSOLE.print("Load depth has been set to true, but could not find mono_depth path. Trying to generate aligned mono depth frames.")
+                    ColmapToAlignedMonoDepths(
+                        data=self.config.data, mono_depth_network=self.config.mono_pretrain
+                    ).main()
+                depth_filenames = self.get_depth_filepaths()
+                metadata["mono_depth_filenames"] = [
+                    Path(depth_filenames[i]) for i in indices
+                ]
+            else:
+                # NOTE: Currently saving sensor depth files as mono depth filenames to make things work!
+                sensor_depth_filenames = self.get_sensor_depth_filepaths()
+                metadata["sensor_depth_filenames"] = [
+                    Path(sensor_depth_filenames[i]) for i in indices
+                ]
 
         image_filenames = [image_filenames[i] for i in indices]
         mask_filenames = (
@@ -195,7 +212,11 @@ class CoolerMapDataParser(ColmapDataParser):
         poses = poses[idx_tensor]
 
         if self.config.load_depths:
-            assert len(metadata["mono_depth_filenames"]) == len(image_filenames)
+            assert (
+                len(metadata["mono_depth_filenames"]) == len(image_filenames)
+                if "mono_depth_filenames" in metadata 
+                else len(metadata["sensor_depth_filenames"]) == len(image_filenames)
+            )
 
         # in x,y,z order
         # assumes that the scene is centered at the origin

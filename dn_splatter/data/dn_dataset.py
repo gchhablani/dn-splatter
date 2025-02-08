@@ -42,6 +42,11 @@ class GDataset(InputDataset):
         else:
             self.load_normals = False
 
+        if "load_confidences" in self.metadata:
+            self.load_confidences = self.metadata["load_confidences"]
+        else:
+            self.load_confidences = False
+
         if "depth_mode" in self.metadata:
             self.depth_mode = self.metadata["depth_mode"]
             assert self.depth_mode in ["sensor", "mono", "all", "none"]
@@ -93,6 +98,9 @@ class GDataset(InputDataset):
                         "[bold yellow] Could not find mono depth filenames in dataparser. Quitting!"
                     )
                     quit()
+        if self.load_confidences:
+            self.confidence_filenames = self.metadata["confidence_filenames"]
+
         # load normals
         if self.load_normals and (
             "normal_filenames" not in dataparser_outputs.metadata.keys()
@@ -110,6 +118,7 @@ class GDataset(InputDataset):
     def get_metadata(self, data: Dict) -> Dict:
         metadata = {}
         depth_data = {}
+        confidence_data = {}
         normal_data = {}
         if self.load_depths:
             # try to load depth data
@@ -144,7 +153,9 @@ class GDataset(InputDataset):
 
             if self.depth_mode in ["mono", "all"]:
                 assert self.mono_depth_filenames is not None
-
+                if not self.metadata["scale_mono_depths"]:
+                    # NOTE: Only use dataparser scale and not the unit scale factor
+                    scale_factor = self._dataparser_outputs.dataparser_scale
                 filepath = self.mono_depth_filenames[data["image_idx"]]
                 mono_image = get_depth_image_from_path(
                     filepath=Path(filepath),
@@ -153,6 +164,16 @@ class GDataset(InputDataset):
                     scale_factor=scale_factor,
                 )
                 depth_data.update({"mono_depth": mono_image})
+        if self.load_confidences:
+            assert self.confidence_filenames is not None
+            filepath = self.confidence_filenames[data["image_idx"]]
+            confidence_image = get_depth_image_from_path(
+                filepath=Path(filepath),
+                height=height,
+                width=width,
+                scale_factor=1.0/255.0, # Scale from 0-255 to 0-1
+            )
+            confidence_data.update({"confidence": confidence_image})
 
         if self.load_normals:
             assert self.normal_filenames is not None
@@ -168,6 +189,7 @@ class GDataset(InputDataset):
             )
             normal_data.update({"normal": normal_image})
         metadata.update(depth_data)
+        metadata.update(confidence_data)
         metadata.update(normal_data)
         return metadata
 

@@ -75,7 +75,7 @@ class MushroomDataParserConfig(DataParserConfig):
     """Whether to use faro scanner point data in dataparser"""
     depth_mode: Literal["sensor", "all"] = "sensor"
     """Which depth data to load"""
-    mono_pretrain: Literal["zoe"] = "zoe"
+    mono_pretrain: Literal["zoe", "metric3d_v2", "depth_anything_v2", "depth_anything_v2_indoor", "unidepth_v2"] = "zoe"
     """Which mono depth pretrain model to use."""
     is_euclidean_depth: bool = False
     """Whether input depth maps are Euclidean distances (or z-distances)."""
@@ -87,6 +87,8 @@ class MushroomDataParserConfig(DataParserConfig):
     """Which format the normal maps in camera frame are saved in."""
     normals_from: Literal["depth", "pretrained"] = "pretrained"
     """If no ground truth normals, generate normals either from sensor depths or from pretrained model."""
+    normal_model_type: Literal["omnidata", "dsine", "metric3d_v2"] = "omnidata"
+    """Normal pretrained model type"""
     load_pcd_normals: bool = True
     """Whether to load pcd normals for normal initialisation"""
 
@@ -105,6 +107,8 @@ class MushroomDataParserConfig(DataParserConfig):
     """Whether to automatically scale the poses to fit in +/- 1 bounding box."""
     depth_unit_scale_factor: float = 1e-3
     """Scales the depth values to meters. Default value is 0.001 for a millimeter to meter conversion."""
+    scale_mono_depths: bool = False
+    """Whether to scale the mono depths using the above factor. Should ideally be False is using the regular align depth script which has scaled mono depth generation."""
 
 
 class MushroomDataParser(DataParser):
@@ -484,7 +488,7 @@ class MushroomDataParser(DataParser):
 
         # process depths
         if self.config.depth_mode == "all":
-            self.depth_save_dir = long_data_dir / Path("mono_depth")
+            self.depth_save_dir = long_data_dir / Path(f"{self.config.mono_pretrain}_mono_depth")
             if (
                 not self.depth_save_dir.exists()
                 or len(os.listdir(self.depth_save_dir)) == 0
@@ -496,16 +500,25 @@ class MushroomDataParser(DataParser):
                     save_path=self.depth_save_dir,
                     create_new_transforms=False,
                     return_mode="mono-aligned",
+                    pretrain_model=self.config.mono_pretrain,
                 )
             long_name_list = [frame.name for frame in long_depth_filenames]
-            long_mono_depth_filenames = self.get_depth_filepaths()
+
+            all_long_mono_depth_filenames = self.get_depth_filepaths()
+            # This logic is for png
             long_mono_depth_filenames = [
                 Path(frame)
-                for frame in long_mono_depth_filenames
+                for frame in all_long_mono_depth_filenames
                 if Path(frame).name in long_name_list
             ]
+            if long_mono_depth_filenames == []:
+                long_mono_depth_filenames = [
+                    Path(frame)
+                    for frame in all_long_mono_depth_filenames
+                    if Path(frame).name.replace('_sensor_aligned.npy', '.png') in long_name_list
+                ]
 
-            self.depth_save_dir = short_data_dir / Path("mono_depth")
+            self.depth_save_dir = short_data_dir / Path(f"{self.config.mono_pretrain}_mono_depth")
             if (
                 not self.depth_save_dir.exists()
                 or len(os.listdir(self.depth_save_dir)) == 0
@@ -517,15 +530,21 @@ class MushroomDataParser(DataParser):
                     save_path=self.depth_save_dir,
                     create_new_transforms=False,
                     return_mode="mono-aligned",
+                    pretrain_model=self.mono_pretrain,
                 )
             short_name_list = [frame.name for frame in short_depth_filenames]
-            short_mono_depth_filenames = self.get_depth_filepaths()
+            all_short_mono_depth_filenames = self.get_depth_filepaths()
             short_mono_depth_filenames = [
                 Path(frame)
-                for frame in short_mono_depth_filenames
+                for frame in all_short_mono_depth_filenames
                 if Path(frame).name in short_name_list
             ]
-
+            if short_mono_depth_filenames == []:
+                short_mono_depth_filenames = [
+                    Path(frame)
+                    for frame in all_short_mono_depth_filenames
+                    if Path(frame).name.replace('_sensor_aligned.npy', '.png') in short_name_list
+                ]
             mono_depth_filenames = (
                 long_mono_depth_filenames + short_mono_depth_filenames
             )
@@ -543,7 +562,7 @@ class MushroomDataParser(DataParser):
         if self.config.normals_from == "depth":
             self.long_normal_save_dir = long_data_dir / Path("normals_from_depth")
         else:
-            self.long_normal_save_dir = long_data_dir / Path("normals_from_pretrain")
+            self.long_normal_save_dir = long_data_dir / Path(f"{self.config.normal_model_type}_normals_from_pretrain")
 
         if self.config.load_normals and (
             not self.long_normal_save_dir.exists()
@@ -559,6 +578,7 @@ class MushroomDataParser(DataParser):
                     data_dir=long_data_dir,
                     save_path=self.long_normal_save_dir,
                     force_images_dir=True,
+                    model_type=self.config.normal_model_type,
                 ).main()
             else:
                 normals_from_depths(
@@ -570,7 +590,7 @@ class MushroomDataParser(DataParser):
         if self.config.normals_from == "depth":
             self.short_normal_save_dir = short_data_dir / Path("normals_from_depth")
         else:
-            self.short_normal_save_dir = short_data_dir / Path("normals_from_pretrain")
+            self.short_normal_save_dir = short_data_dir / Path(f"{self.config.normal_model_type}_normals_from_pretrain")
 
         if self.config.load_normals and (
             not self.short_normal_save_dir.exists()
@@ -586,6 +606,7 @@ class MushroomDataParser(DataParser):
                     data_dir=short_data_dir,
                     transforms_name="transformations_colmap.json",
                     save_path=self.short_normal_save_dir,
+                    model_type=self.config.normal_model_type,
                 ).main()
             else:
                 normals_from_depths(
@@ -641,6 +662,7 @@ class MushroomDataParser(DataParser):
                 if len(depth_filenames) > 0
                 else None,
                 "depth_unit_scale_factor": self.config.depth_unit_scale_factor,
+                "scale_mono_depths": self.config.scale_mono_depths,
                 **metadata,
             },
         )
@@ -666,11 +688,17 @@ class MushroomDataParser(DataParser):
 
     def get_normal_filepaths(self):
         """Helper to load normal paths"""
+        print(f"Normals Dir: {self.normal_save_dir}")
         return natsorted(glob.glob(f"{self.normal_save_dir}/*.png"))
 
     def get_depth_filepaths(self):
         """Helper to load depth paths"""
-        return natsorted(glob.glob(f"{self.depth_save_dir}/*.png"))
+        sfm_depths = natsorted(glob.glob(f"{self.depth_save_dir}/*.png"))
+        if sfm_depths:
+            return sfm_depths
+        sensor_depths = natsorted(glob.glob(f"{self.depth_save_dir}/*_sensor_aligned.npy"))
+        print("Using Sensor Aligned Mono Depth Files")
+        return sensor_depths
 
     def _load_3D_points(
         self, ply_file_path: Path, transform_matrix: torch.Tensor, scale_factor: float

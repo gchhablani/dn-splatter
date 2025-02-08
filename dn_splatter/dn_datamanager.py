@@ -66,7 +66,9 @@ class DNSplatterDataManager(FullImageDatamanager):
             or ("mono_depth_filenames") in metadata
             else False
         )
-
+        self.load_confidences = (
+            True if ("confidence_filenames" in metadata and metadata["confidence_filenames"] is not None) else False
+        )
         self.load_normals = True if ("normal_filenames" in metadata) else False
         self.image_idx = 0
 
@@ -118,6 +120,15 @@ class DNSplatterDataManager(FullImageDatamanager):
                         data["image"].shape[:2],
                         antialias=None,
                     ).permute(1, 2, 0)
+        if self.load_confidences:
+            assert "confidence" in data
+            data["confidence"] = data["confidence"].to(self.device)
+            if data["confidence"].shape != data["image"].shape:
+                data["confidence"] = TF.resize(
+                    data["confidence"].permute(2, 0, 1),
+                    data["image"].shape[:2],
+                    antialias=None,
+                ).permute(1, 2, 0)
 
         if self.load_normals:
             assert "normal" in data
@@ -174,6 +185,15 @@ class DNSplatterDataManager(FullImageDatamanager):
                         data["image"].shape[:2],
                         antialias=None,
                     ).permute(1, 2, 0)
+        if self.load_confidences:
+            assert "confidence" in data
+            data["confidence"] = data["confidence"].to(self.device)
+            if data["confidence"].shape != data["image"].shape:
+                data["confidence"] = TF.resize(
+                    data["confidence"].permute(2, 0, 1),
+                    data["image"].shape[:2],
+                    antialias=None,
+                ).permute(1, 2, 0)
         if self.load_normals:
             assert "normal" in data
             data["normal"] = data["normal"].to(self.device)

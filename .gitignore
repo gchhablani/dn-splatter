@@ -172,3 +172,16 @@ nerfstudio
 dn_splatter/__pycache__
 # pixi environments
 .pixi
+
+slurm_logs
+data
+renders
+eval
+*/scripts/metric_depth*
+*/scripts/unidepth/*
+outputs
+outputs_v2
+meshes
+scripts
+omnidata_ckpt
+*.ply

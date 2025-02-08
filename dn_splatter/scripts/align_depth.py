@@ -65,7 +65,7 @@ class ColmapToAlignedMonoDepths:
     """Default path of colmap sparse dir"""
     img_dir_name: str = "images"
     """Directory name of where input images are stored. Default is '/images', but you can remap it to something else. """
-    mono_depth_network: Literal["zoe"] = "zoe"
+    mono_depth_network: Literal["zoe", "metric3d_v2", "depth_anything_v2", "depth_anything_v2_indoor", "unidepth_v2"] = "zoe"
     """What mono depth network to use"""
     skip_colmap_to_depths: bool = False
     """Skip colmap to sfm step"""
@@ -75,6 +75,8 @@ class ColmapToAlignedMonoDepths:
     """Number of grad descent iterations to align depths"""
     align_method: Literal["closed_form", "grad_descent"] = "closed_form"
     """Use closed form solution for depth alignment or graident descent"""
+    align_with: Literal["sfm", "sensor"] = "sfm"
+    """Which sparse/noisy depth to align with"""
 
     def main(self) -> None:
         sfm_depth_path = self.data / Path("sfm_depths")
@@ -90,7 +92,7 @@ class ColmapToAlignedMonoDepths:
 
         if not self.skip_mono_depth_creation:
             CONSOLE.print("Computing mono depth estimates")
-            if not (self.data / Path("mono_depth")).exists() or True:
+            if not (self.data / Path(f"{self.mono_depth_network}_mono_depth")).exists() or True:
                 depth_from_pretrain(
                     input_folder=self.data,
                     img_dir_name=self.img_dir_name,
@@ -105,27 +107,44 @@ class ColmapToAlignedMonoDepths:
         CONSOLE.print("Aligning sparse depth maps with mono estimates")
         # Align sparse sfm depth maps with mono depth maps
         batch_size = BATCH_SIZE
-        sfm_depth_filenames = get_filename_list(
-            image_dir=self.data / Path("sfm_depths"), ends_with=".npy"
-        )
+        if self.align_with == "sfm":
+            sfm_depth_filenames = get_filename_list(
+                image_dir=self.data / Path("sfm_depths"), ends_with=".npy"
+            )
+        else:
+            # NOTE: Added for MuSHRoom
+            sensor_depth_filenames = get_filename_list(
+                image_dir=self.data / Path("depth"), ends_with=".png"
+            )
         mono_depth_filenames = get_filename_list(
-            image_dir=self.data / Path("mono_depth"), ends_with=".npy"
+            image_dir=self.data / Path(f"{self.mono_depth_network}_mono_depth"), ends_with=".npy"
         )
         # filter out aligned depth and frames not have pose
-        sfm_name = [item.name for item in sfm_depth_filenames]
-        mono_depth_filenames = [
-            item
-            for item in mono_depth_filenames
-            if "_aligned.npy" not in item.name and str(item.stem) in str(sfm_name)
-        ]
-        assert len(sfm_depth_filenames) == len(mono_depth_filenames)
+        if self.align_with == "sfm": 
+            sfm_name = [item.name for item in sfm_depth_filenames]
+            mono_depth_filenames = [
+                item
+                for item in mono_depth_filenames
+                if "sfm_aligned.npy" not in item.name and str(item.stem) in str(sfm_name)
+            ]
+            assert len(sfm_depth_filenames) == len(mono_depth_filenames)
+            sparse_depth_filenames = sfm_depth_filenames
+        else:
+            sensor_name = [item.name for item in sensor_depth_filenames]
+            mono_depth_filenames = [
+                item
+                for item in mono_depth_filenames
+                if "sensor_aligned.npy" not in item.name and str(item.stem) in str(sensor_name)
+            ]
+            assert len(sensor_depth_filenames) == len(mono_depth_filenames)
+            sparse_depth_filenames = sensor_depth_filenames
+            
+        H, W = depth_path_to_tensor(sparse_depth_filenames[0]).shape[:2]
 
-        H, W = depth_path_to_tensor(sfm_depth_filenames[0]).shape[:2]
-
-        num_frames = len(sfm_depth_filenames)
+        num_frames = len(sparse_depth_filenames)
 
         for batch_index in range(0, num_frames, batch_size):
-            batch_sfm_frames = sfm_depth_filenames[
+            batch_sparse_frames = sparse_depth_filenames[
                 batch_index : batch_index + batch_size
             ]
             batch_mono_frames = mono_depth_filenames[
@@ -136,8 +155,8 @@ class ColmapToAlignedMonoDepths:
                 mono_depth_tensors = []
                 sparse_depths = []
 
-                for frame_index in range(len(batch_sfm_frames)):
-                    sfm_frame = batch_sfm_frames[frame_index]
+                for frame_index in range(len(batch_sparse_frames)):
+                    sparse_frame = batch_sparse_frames[frame_index]
                     mono_frame = batch_mono_frames[frame_index]
                     mono_depth = depth_path_to_tensor(
                         mono_frame,
@@ -146,10 +165,12 @@ class ColmapToAlignedMonoDepths:
                     )  # note that npy depth maps are in meters
                     mono_depth_tensors.append(mono_depth)
 
-                    sfm_depth = depth_path_to_tensor(
-                        sfm_frame, return_color=False, scale_factor=1
+                    sparse_depth = depth_path_to_tensor(
+                        sparse_frame,
+                        return_color=False,
+                        scale_factor=0.001 if sparse_frame.suffix == ".png" else 1,
                     )
-                    sparse_depths.append(sfm_depth)
+                    sparse_depths.append(sparse_depth)
 
                 mono_depth_tensors = torch.stack(mono_depth_tensors, dim=0)
                 sparse_depths = torch.stack(sparse_depths, dim=0)
@@ -181,7 +202,7 @@ class ColmapToAlignedMonoDepths:
                 depth_aligned_numpy = depth_aligned[idx, ...].detach().cpu().numpy()
                 file_name = str(Path(batch_mono_frames[idx]).with_suffix(""))
                 # save only npy
-                np.save(Path(file_name + "_aligned.npy"), depth_aligned_numpy)
+                np.save(Path(file_name + f"_{self.align_with}_aligned.npy"), depth_aligned_numpy)
 
 
 # copy from monosdf

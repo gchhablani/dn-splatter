@@ -31,13 +31,38 @@ from rich.console import Console
 from rich.progress import track
 from torch import Tensor
 
+import matplotlib.pyplot as plt
 from nerfstudio.utils.io import load_from_json
 from nerfstudio.utils.misc import torch_compile
+
+from .metric3d_depth import Metric3DV2Depth
+try:
+    from .unidepth_depth import UniDepthModel
+except Exception as e:
+    print("Unable to import UniDepth")
+from .transformers_depth import TransformersDepthModel
+from .depth_anything_indoor_depth import DepthAnythingIndoorDepth
 
 CONSOLE = Console(width=120)
 BATCH_SIZE = 50
 
 device = "cuda" if torch.cuda.is_available() else "cpu"
+
+
+def rescale_tensor(tensor):
+    tensor_min = tensor.min()
+    tensor_max = tensor.max()
+    
+    # Normalize the tensor to range [0, 1]
+    tensor = (tensor - tensor_min) / (tensor_max - tensor_min)
+    
+    # Scale the tensor to range [0, 255]
+    tensor = tensor * 255.0
+    
+    # Convert to integer type
+    tensor = tensor.type(torch.uint8)
+    
+    return tensor
 
 
 @dataclass
@@ -48,7 +73,7 @@ class DepthsFromPretrained:
     """Path to data root"""
     img_dir_name: str = "images"
     """If transforms.json file is not found, use images in this folder"""
-    pretrain_model: Literal["zoe"] = "zoe"
+    pretrain_model: Literal["zoe", "metric3d_v2", "depth_anything_v2", "depth_anything_v2_indoor", "unidepth_v2"] = "zoe"
     """Which pretrained monocular depth model to use"""
     save_path: Optional[Path] = None
     """Default save path is /mono_depth"""
@@ -144,7 +169,7 @@ def depth_align(
 def run_monocular_depths(
     images: List[Path],
     save_path: Optional[Path] = None,
-    pretrain_model: Literal["zoe"] = "zoe",
+    pretrain_model: Literal["zoe", "metric3d_v2", "depth_anything_v2", "depth_anything_v2_indoor", "unidepth_v2"] = "zoe",
 ):
     image_tensors = []
     batch_size = BATCH_SIZE
@@ -153,6 +178,14 @@ def run_monocular_depths(
     if pretrain_model == "zoe":
         repo = "isl-org/ZoeDepth"
         zoe = torch_compile(torch.hub.load(repo, "ZoeD_N", pretrained=True).to(device))
+    elif pretrain_model == "metric3d_v2":
+        metric3d = Metric3DV2Depth('metric3d_vit_large')
+    elif pretrain_model == "depth_anything_v2":
+        depth_anything = TransformersDepthModel('depth-anything/Depth-Anything-V2-Large-hf')
+    elif pretrain_model == "unidepth_v2":
+        unidepth = UniDepthModel(version="v2", backbone="vitl14")
+    elif pretrain_model == "depth_anything_v2_indoor":
+        depth_anything_indoor = DepthAnythingIndoorDepth()
     else:
         raise NotImplementedError
     for batch_index in range(0, num_frames, batch_size):
@@ -162,9 +195,24 @@ def run_monocular_depths(
         batch_frames = images[batch_index : batch_index + batch_size]
         with torch.no_grad():
             image_tensors = []
+            if pretrain_model == "metric3d_v2":
+                rgb_orig_shapes = []
+                pad_infos = []
+            if pretrain_model == "depth_anything_v2_indoor":
+                rgb_orig_shapes = []
             for frame_index in range(len(batch_frames)):
                 frame = images[batch_index : batch_index + batch_size][frame_index]
-                image = image_path_to_tensor(frame).to(device)
+                if pretrain_model == "metric3d_v2":
+                    image, rgb_orig_shape, pad_info = metric3d.preprocess_image(frame)
+                    image = image.to(device)
+                    rgb_orig_shapes.append(rgb_orig_shape)
+                    pad_infos.append(pad_info)
+                elif pretrain_model == "depth_anything_v2_indoor":
+                    image, rgb_orig_shape = depth_anything_indoor.preprocess_image(frame)
+                    image = image.to(device)
+                    rgb_orig_shapes.append(rgb_orig_shape)
+                else:
+                    image = image_path_to_tensor(frame).to(device)
                 image_tensors.append(image)
 
             image_tensors = torch.stack(image_tensors, dim=0)
@@ -183,6 +231,15 @@ def run_monocular_depths(
                     image = image[:, :3, :, :]
                 if pretrain_model == "zoe":
                     mono_depth_tensor = zoe.infer(image).squeeze().unsqueeze(-1)
+                    # 1 x h x w
+                elif pretrain_model == "metric3d_v2":
+                    mono_depth_tensor = metric3d.infer(image, [rgb_orig_shapes[i]], [pad_infos[i]]).squeeze().unsqueeze(-1)
+                elif pretrain_model == "depth_anything_v2":
+                    mono_depth_tensor = depth_anything.infer(image).squeeze().unsqueeze(-1)
+                elif pretrain_model == "unidepth_v2":
+                    mono_depth_tensor = unidepth.infer(image).squeeze().unsqueeze(-1)
+                elif pretrain_model == "depth_anything_v2_indoor":
+                    mono_depth_tensor = depth_anything_indoor.infer(image, [rgb_orig_shapes[i]]).squeeze().unsqueeze(-1)
                 else:
                     raise NotImplementedError
 
@@ -191,7 +248,7 @@ def run_monocular_depths(
 
         # save data
         if save_path is None:
-            save_path = images[0].parent.parent / "mono_depth"
+            save_path = images[0].parent.parent / f"{pretrain_model}_mono_depth"
         save_path.mkdir(exist_ok=True, parents=True)
         for idx in track(
             range(image_tensors.shape[0]),
@@ -214,7 +271,7 @@ def depth_from_pretrain(
     create_new_transforms: bool = False,
     is_euclidean_depth: bool = False,
     return_mode: Literal["mono", "mono-aligned"] = "mono",
-    pretrain_model: Literal["zoe"] = "zoe",
+    pretrain_model: Literal["zoe", "metric3d_v2", "depth_anything_v2", "depth_anything_v2_indoor", "unidepth_v2"] = "zoe",
 ):
     """
     Args:
@@ -233,9 +290,15 @@ def depth_from_pretrain(
         num_frames = len(meta["frames"])
         if pretrain_model == "zoe":
             repo = "isl-org/ZoeDepth"
-            zoe = torch_compile(
-                torch.hub.load(repo, "ZoeD_N", pretrained=True).to(device)
-            )
+            zoe = torch_compile(torch.hub.load(repo, "ZoeD_N", pretrained=True).to(device))
+        elif pretrain_model == "metric3d_v2":
+            metric3d = Metric3DV2Depth('metric3d_vit_large')
+        elif pretrain_model == "depth_anything_v2":
+            depth_anything = TransformersDepthModel('depth-anything/Depth-Anything-V2-Large-hf')
+        elif pretrain_model == "unidepth_v2":
+            unidepth = UniDepthModel(version="v2", backbone="vitl14")
+        elif pretrain_model == "depth_anything_v2_indoor":
+            depth_anything_indoor = DepthAnythingIndoorDepth()
         else:
             raise NotImplementedError
         for batch_index in range(0, len(meta["frames"]), batch_size):
@@ -247,13 +310,29 @@ def depth_from_pretrain(
             with torch.no_grad():
                 image_tensors = []
                 depth_tensors = []
+                if pretrain_model == "metric3d_v2":
+                    rgb_orig_shapes = []
+                    pad_infos = []
+                if pretrain_model == "depth_anything_v2_indoor":
+                    rgb_orig_shapes = []
                 for frame_index in range(len(batch_frames)):
                     frame = meta["frames"][batch_index : batch_index + batch_size][
                         frame_index
                     ]
-                    image = image_path_to_tensor(input_folder / frame["file_path"]).to(
-                        device
-                    )
+                    path = input_folder / frame["file_path"]
+                    if pretrain_model == "metric3d_v2":
+                        image, rgb_orig_shape, pad_info = metric3d.preprocess_image(path)
+                        image = image.to(device)
+                        rgb_orig_shapes.append(rgb_orig_shape)
+                        pad_infos.append(pad_info)
+                    elif pretrain_model == "depth_anything_v2_indoor":
+                        image, rgb_orig_shape = depth_anything_indoor.preprocess_image(frame)
+                        image = image.to(device)
+                        rgb_orig_shapes.append(rgb_orig_shape)
+                    else:
+                        image = image_path_to_tensor(path).to(
+                            device
+                        )
 
                     image_tensors.append(image)
 
@@ -311,6 +390,14 @@ def depth_from_pretrain(
                         image = image[:, :3, :, :]
                     if pretrain_model == "zoe":
                         mono_depth_tensor = zoe.infer(image).squeeze().unsqueeze(-1)
+                    elif pretrain_model == "metric3d_v2":
+                        mono_depth_tensor = metric3d.infer(image, [rgb_orig_shapes[i]], [pad_infos[i]]).squeeze().unsqueeze(-1)
+                    elif pretrain_model == "depth_anything_v2":
+                        mono_depth_tensor = depth_anything.infer(image).squeeze().unsqueeze(-1)
+                    elif pretrain_model == "unidepth_v2":
+                        mono_depth_tensor = unidepth.infer(image).squeeze().unsqueeze(-1)
+                    elif pretrain_model == "depth_anything_v2_indoor":
+                        mono_depth_tensor = depth_anything_indoor.infer(image, [rgb_orig_shapes[i]]).squeeze().unsqueeze(-1)
                     else:
                         raise NotImplementedError
 
@@ -333,7 +420,7 @@ def depth_from_pretrain(
 
             # save data
             if save_path is None:
-                save_path = input_folder / "mono_depth"
+                save_path = input_folder / f"{pretrain_model}_mono_depth"
             save_path.mkdir(exist_ok=True, parents=True)
             for idx in track(
                 range(image_tensors.shape[0]),
@@ -363,9 +450,15 @@ def depth_from_pretrain(
         batch_size = BATCH_SIZE
         if pretrain_model == "zoe":
             repo = "isl-org/ZoeDepth"
-            zoe = torch_compile(
-                torch.hub.load(repo, "ZoeD_N", pretrained=True).to(device)
-            )
+            zoe = torch_compile(torch.hub.load(repo, "ZoeD_N", pretrained=True).to(device))
+        elif pretrain_model == "metric3d_v2":
+            metric3d = Metric3DV2Depth('metric3d_vit_large')
+        elif pretrain_model == "depth_anything_v2":
+            depth_anything = TransformersDepthModel('depth-anything/Depth-Anything-V2-Large-hf')
+        elif pretrain_model == "unidepth_v2":
+            unidepth = UniDepthModel(version="v2", backbone="vitl14")
+        elif pretrain_model == "depth_anything_v2_indoor":
+            depth_anything_indoor = DepthAnythingIndoorDepth()
         else:
             raise NotImplementedError
         for batch_index in range(0, len(images), batch_size):
@@ -376,11 +469,25 @@ def depth_from_pretrain(
             with torch.no_grad():
                 image_tensors = []
                 depth_tensors = []
+                if pretrain_model == "metric3d_v2":
+                    rgb_orig_shapes = []
+                    pad_infos = []
+                if pretrain_model == "depth_anything_v2_indoor":
+                    rgb_orig_shapes = []
                 for frame_index in range(len(batch_frames)):
                     frame = images[batch_index : batch_index + batch_size][frame_index]
-                    image = image_path_to_tensor(frame).to(device)
+                    if pretrain_model == "metric3d_v2":
+                        image, rgb_orig_shape, pad_info = metric3d.preprocess_image(frame)
+                        # plt.imsave('temp_pic.png', rescale_tensor(image).detach().cpu().numpy())
+                        rgb_orig_shapes.append(rgb_orig_shape)
+                        pad_infos.append(pad_info)
+                    elif pretrain_model == "depth_anything_v2_indoor":
+                        image, rgb_orig_shape = depth_anything_indoor.preprocess_image(frame)
+                        image = image.to(device)
+                        rgb_orig_shapes.append(rgb_orig_shape)
+                    else:
+                        image = image_path_to_tensor(frame).to(device)
                     image_tensors.append(image)
-
                     if return_mode == "mono-aligned":
                         # currently we only use image folder input for scannetpp iphone and mushroom
                         depth = depth_path_to_tensor(
@@ -414,6 +521,14 @@ def depth_from_pretrain(
                         image = image[:, :3, :, :]
                     if pretrain_model == "zoe":
                         mono_depth_tensor = zoe.infer(image).squeeze().unsqueeze(-1)
+                    elif pretrain_model == "metric3d_v2":
+                        mono_depth_tensor = metric3d.infer(image, [rgb_orig_shapes[i]], [pad_infos[i]]).squeeze().unsqueeze(-1)
+                    elif pretrain_model == "depth_anything_v2":
+                        mono_depth_tensor = depth_anything.infer(image).squeeze().unsqueeze(-1)
+                    elif pretrain_model == "unidepth_v2":
+                        mono_depth_tensor = unidepth.infer(image).squeeze().unsqueeze(-1)
+                    elif pretrain_model == "depth_anything_v2_indoor":
+                        mono_depth_tensor = depth_anything_indoor.infer(image, [rgb_orig_shapes[i]]).squeeze().unsqueeze(-1)
                     else:
                         raise NotImplementedError
 
@@ -430,7 +545,7 @@ def depth_from_pretrain(
 
             # save data
             if save_path is None:
-                save_path = input_folder / "mono_depth"
+                save_path = input_folder / f"{pretrain_model}_mono_depth"
             save_path.mkdir(exist_ok=True, parents=True)
             for idx in track(
                 range(image_tensors.shape[0]),

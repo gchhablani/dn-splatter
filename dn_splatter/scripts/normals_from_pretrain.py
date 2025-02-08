@@ -33,6 +33,8 @@ from tqdm import tqdm
 from nerfstudio.utils.io import load_from_json
 from jaxtyping import Float
 
+from dn_splatter.scripts.metric3d_normal import Metric3DV2Normal
+
 BATCH_SIZE = 15
 CONSOLE = Console(width=120)
 
@@ -56,7 +58,7 @@ class NormalsFromPretrained:
     """Whether to make low resolution or full image resolution normal estimates"""
     force_images_dir: bool = False
     """Force to use img_dir_name instead of transforms.json if found"""
-    model_type: Literal["omnidata", "dsine"] = "omnidata"
+    model_type: Literal["omnidata", "dsine", "metric3d_v2"] = "omnidata"
 
     def main(self):
         if (
@@ -71,6 +73,7 @@ class NormalsFromPretrained:
                 self.data_dir / Path(frame["file_path"]) for frame in meta["frames"]
             ]
             if self.model_type == "omnidata":
+                print("Running omnidata normals")
                 if self.resolution == "low":
                     run_monocular_normals(images=image_paths, save_path=self.save_path)
                 else:
@@ -78,14 +81,18 @@ class NormalsFromPretrained:
                         images=image_paths, save_path=self.save_path
                     )
             elif self.model_type == "dsine":
+                print("Running dsine normals")
                 run_monocular_dsine(images=image_paths, save_path=self.save_path)
-
+            elif self.model_type == "metric3d_v2":
+                print("Running metric3d_v2 normals")
+                run_metric3d_v2_normals(images=image_paths, save_path=self.save_path)
         elif len(os.listdir(self.data_dir / Path(self.img_dir_name))) != 0:
             CONSOLE.print(
                 f"[bold yellow]Found images in /{self.img_dir_name}, using these to generate mononormals."
             )
             image_paths = get_filename_list(self.data_dir / Path(self.img_dir_name))
             if self.model_type == "omnidata":
+                print("Running omnidata normals")
                 if self.resolution == "low":
                     run_monocular_normals(images=image_paths, save_path=self.save_path)
                 else:
@@ -93,7 +100,11 @@ class NormalsFromPretrained:
                         images=image_paths, save_path=self.save_path
                     )
             elif self.model_type == "dsine":
+                print("Running dsine normals")
                 run_monocular_dsine(images=image_paths, save_path=self.save_path)
+            elif self.model_type == "metric3d_v2":
+                print("Running metric3d_v2 normals")
+                run_metric3d_v2_normals(images=image_paths, save_path=self.save_path)
         else:
             CONSOLE.print(
                 f"Could not find {self.transforms_name} or images in /{self.img_dir_name}, quitting."
@@ -114,7 +125,7 @@ def run_monocular_dsine(
         None
     """
     if save_path is None:
-        save_path = images[0].parent.parent / "normals_from_pretrain"
+        save_path = images[0].parent.parent / "dsine_normals_from_pretrain"
     save_path.mkdir(exist_ok=True, parents=True)
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     model = DSinePredictor(device=device)
@@ -145,6 +156,59 @@ def run_monocular_dsine(
             format="png",
         )
 
+def run_metric3d_v2_normals(
+    images: List[Path],
+    save_path: Path,
+    model_name='metric3d_vit_large'
+) -> None:
+    """Generates normal maps using Metric3DV2Normal model
+
+    Args:
+        images: list of image paths
+        save_path: path to save directory
+        metric3d_pretrained_weights_path: path to Metric3DV2Normal pretrained weights
+
+    Returns:
+        None
+    """
+    if save_path is None:
+        save_path = images[0].parent.parent / "metric3d_v2_normals_from_pretrain"
+    save_path.mkdir(exist_ok=True, parents=True)
+
+    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+
+    # Initialize the Metric3DV2Normal model
+    model = Metric3DV2Normal(model_name=model_name)
+
+    batch_size = BATCH_SIZE 
+
+    for batch_index in range(0, len(images), batch_size):
+        print(f"Generating normals for batch {batch_index // batch_size} / {len(images) // batch_size}")
+        batch_images_path = images[batch_index:batch_index + batch_size]
+        
+        with torch.no_grad():
+            for single_path in batch_images_path:
+                # Preprocess the image
+                rgb, rgb_orig_shape, pad_info = model.preprocess_image(single_path)
+                rgb = rgb.cuda()
+
+                # Inference
+                normal = model.infer(rgb.permute((2, 0, 1)).unsqueeze(0), [rgb_orig_shape], [pad_info])
+
+                # Save normal map
+                result_i = normal.squeeze(0).permute(1, 2, 0)  # Convert from (1, 3, H, W) to (H, W, 3)
+                save_normal(
+                    result_i,
+                    save_path / (single_path.name.split(".")[0] + ".png"),
+                    verbose=False,
+                    format="png"
+                )
+                save_normal(
+                    result_i.permute(2, 0, 1).detach().cpu().numpy(),
+                    save_path / (single_path.name.split(".")[0] + ".npy"),
+                    verbose=False,
+                    format="npy"
+                )
 
 def run_monocular_normals(
     images: List[Path],
@@ -161,7 +225,7 @@ def run_monocular_normals(
         None
     """
     if save_path is None:
-        save_path = images[0].parent.parent / "normals_from_pretrain"
+        save_path = images[0].parent.parent / "omnidata_normals_from_pretrain"
     save_path.mkdir(exist_ok=True, parents=True)
 
     map_location = (
@@ -252,7 +316,7 @@ def run_monocular_normals_hd(
 
     # temporary folders, used to save overlapped cropped images
     if save_path is None:
-        save_path = images[0].parent.parent / "normals_from_pretrain"
+        save_path = images[0].parent.parent / "omnidata_normals_from_pretrain"
     save_path.mkdir(exist_ok=True, parents=True)
 
     tmp_folder = save_path / Path("highres_tmp")
@@ -505,7 +569,13 @@ def normals_from_depths(
         # convert normals from [-1,1] to [0,1] and save normals as png files
         save_img((normal_cam + 1) / 2, save_dir / image_name, verbose=False)
 
-
+        # # This is for surfels
+        # save_normal(
+        #     np.expand_dims(normal.permute(2, 0, 1).detach().cpu().numpy(), axis=0),
+        #     save_dir / (image_name.split(".")[0] + ".npy"),
+        #     verbose=False,
+        #     format="npy",
+        # )
 # copy from vis-mvsnet
 def find_files(dir):
     if os.path.isdir(dir):

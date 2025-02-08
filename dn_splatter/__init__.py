@@ -5,6 +5,7 @@ from .data.normal_nerfstudio import NormalNerfstudioSpecification
 from .data.nrgbd_dataparser import NRGBDDataParserSpecification
 from .data.replica_dataparser import ReplicaDataParserSpecification
 from .data.scannetpp_dataparser import ScanNetppDataParserSpecification
+from .data.custom_nerfstudio_dataparser import CustomNerfstudioSpecification
 
 __all__ = [
     "__version__",
@@ -15,4 +16,5 @@ __all__ = [
     ScanNetppDataParserSpecification,
     CoolerMapDataParserSpecification,
     NormalNerfstudioSpecification,
+    CustomNerfstudioSpecification, # Polycam!
 ]
